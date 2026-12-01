@@ -1,8 +1,22 @@
-# Ignorar todos los CSV
+# Exportaciones
 *.csv
 
-# Ignorar logs
+# Logs
 *.log
+Logs/
 
-# Ignorar temporales
+# Resultados
+Output/
+
+# VS Code
+.vscode/
+
+# PowerShell
+*.ps1xml
+
+# Temporales
 *.tmp
+*.bak
+
+# Archivos de autenticación
+*.json
