@@ -31,181 +31,269 @@
         Install-Module ExchangeOnlineManagement
 
 #>
-
 param(
-    [Parameter(Mandatory = $true)]
+    [Parameter(Mandatory)]
     [string]$Mailbox
 )
 
-# Política de retención
+# ============================================
+# CONFIGURACIÓN
+# ============================================
+
 $RetentionPolicy = "Archivo 6 meses"
 
-# Tiempo de espera para verificar cambios
-$WaitSeconds = 120
+# 10 ciclos de monitoreo
+$Cycles = 5
 
-Write-Host "=====================================================" -ForegroundColor Cyan
-Write-Host " INICIO DEL PROCESO DE ARCHIVADO" -ForegroundColor Cyan
-Write-Host "=====================================================" -ForegroundColor Cyan
+# 300 segundos = 5 minutos
+$WaitSeconds = 200
+
+# ============================================
+# FUNCIÓN PARA CONVERTIR TAMAÑOS A MB
+# ============================================
+
+function Convert-ExchangeSizeToMB {
+    param(
+        [string]$SizeString
+    )
+
+    if ([string]::IsNullOrWhiteSpace($SizeString)) {
+        return 0
+    }
+
+    if ($SizeString -match '\(([\d,]+)\sbytes\)') {
+        $Bytes = ($matches[1] -replace ',', '')
+        return [math]::Round(($Bytes / 1MB), 2)
+    }
+
+    return 0
+}
 
 try {
 
-    #---------------------------------------------------------
-    # Conexión Exchange Online
-    #---------------------------------------------------------
-    Write-Host "`n[1/8] Conectando a Exchange Online..." -ForegroundColor Yellow
+    Write-Host ""
+    Write-Host "==========================================" -ForegroundColor Cyan
+    Write-Host " CONECTANDO A EXCHANGE ONLINE" -ForegroundColor Cyan
+    Write-Host "==========================================" -ForegroundColor Cyan
 
-    Connect-ExchangeOnline -ShowBanner:$false -ErrorAction Stop
+    Connect-ExchangeOnline -ShowBanner:$false
 
-    #---------------------------------------------------------
-    # Validar existencia del buzón
-    #---------------------------------------------------------
-    Write-Host "[2/8] Validando buzón..." -ForegroundColor Yellow
+    # ============================================
+    # VALIDAR BUZÓN
+    # ============================================
+
+    Write-Host ""
+    Write-Host "Validando buzón $Mailbox ..." -ForegroundColor Yellow
 
     $MailboxObject = Get-Mailbox -Identity $Mailbox -ErrorAction Stop
 
-    Write-Host "Buzón encontrado: $($MailboxObject.DisplayName)" -ForegroundColor Green
-
-    #---------------------------------------------------------
-    # Estado actual del Archive
-    #---------------------------------------------------------
-    Write-Host "[3/8] Consultando Archive..." -ForegroundColor Yellow
+    # ============================================
+    # VALIDAR ARCHIVE
+    # ============================================
 
     $ArchiveInfo = Get-Mailbox $Mailbox |
         Select-Object DisplayName, ArchiveStatus, ArchiveName
 
-    $ArchiveInfo | Format-Table -AutoSize
-
     if ($ArchiveInfo.ArchiveStatus -ne "Active") {
 
-        throw "El Archive no se encuentra habilitado para este buzón."
+        throw "El Archive no está habilitado para este buzón."
     }
-
-    #---------------------------------------------------------
-    # Estadísticas iniciales del buzón
-    #---------------------------------------------------------
-    Write-Host "[4/8] Consultando estadísticas del buzón..." -ForegroundColor Yellow
-
-    $MailboxStatsBefore = Get-MailboxStatistics $Mailbox -ErrorAction Stop
 
     Write-Host ""
-    Write-Host "Estado inicial:" -ForegroundColor Cyan
+    Write-Host "Archive habilitado correctamente." -ForegroundColor Green
 
-    $MailboxStatsBefore |
-        Select-Object DisplayName,
-                      TotalItemSize,
-                      ItemCount,
-                      LastLogonTime |
-        Format-Table -AutoSize
+    # ============================================
+    # ESTADÍSTICAS INICIALES DEL BUZÓN
+    # ============================================
 
-    #---------------------------------------------------------
-    # Estadísticas iniciales del Archive
-    #---------------------------------------------------------
-    try {
+    Write-Host ""
+    Write-Host "Obteniendo estadísticas iniciales..." -ForegroundColor Yellow
 
-        $ArchiveStatsBefore = Get-MailboxStatistics $Mailbox -Archive -ErrorAction Stop
+    $MailboxStatsBefore = Get-MailboxStatistics $Mailbox
 
-        Write-Host ""
-        Write-Host "Archive inicial:" -ForegroundColor Cyan
+    $ArchiveStatsBefore = Get-MailboxStatistics $Mailbox -Archive
 
-        $ArchiveStatsBefore |
-            Select-Object TotalItemSize, ItemCount |
-            Format-Table -AutoSize
-    }
-    catch {
+    $MailboxInitialItems = [int]$MailboxStatsBefore.ItemCount
+    $ArchiveInitialItems = [int]$ArchiveStatsBefore.ItemCount
 
-        throw "No fue posible consultar las estadísticas del Archive."
-    }
+    $MailboxInitialMB =
+        Convert-ExchangeSizeToMB $MailboxStatsBefore.TotalItemSize.ToString()
 
-    #---------------------------------------------------------
-    # Aplicar política de retención
-    #---------------------------------------------------------
-    Write-Host "`n[5/8] Aplicando política '$RetentionPolicy' ..." -ForegroundColor Yellow
+    $ArchiveInitialMB =
+        Convert-ExchangeSizeToMB $ArchiveStatsBefore.TotalItemSize.ToString()
+
+    Write-Host ""
+    Write-Host "BUZÓN PRINCIPAL" -ForegroundColor Cyan
+    Write-Host "-------------------------"
+
+    Write-Host "Items       : $MailboxInitialItems"
+    Write-Host ("Tamaño      : {0:N2} MB" -f $MailboxInitialMB)
+
+    Write-Host ""
+    Write-Host "ARCHIVE" -ForegroundColor Cyan
+    Write-Host "-------------------------"
+
+    Write-Host "Items       : $ArchiveInitialItems"
+    Write-Host ("Tamaño      : {0:N2} MB" -f $ArchiveInitialMB)
+
+    # ============================================
+    # APLICAR POLÍTICA
+    # ============================================
+
+    Write-Host ""
+    Write-Host "Aplicando política '$RetentionPolicy'..." -ForegroundColor Yellow
 
     Set-Mailbox `
         -Identity $Mailbox `
         -RetentionPolicy $RetentionPolicy `
         -ErrorAction Stop
 
-    Start-Sleep -Seconds 5
+    # ============================================
+    # EJECUTAR MFA
+    # ============================================
 
-    $RetentionCheck = Get-Mailbox -Identity $Mailbox |
-        Select-Object Name, RetentionPolicy
-
-    Write-Host "Política aplicada correctamente:" -ForegroundColor Green
-
-    $RetentionCheck | Format-Table -AutoSize
-
-    #---------------------------------------------------------
-    # Forzar Managed Folder Assistant
-    #---------------------------------------------------------
-    Write-Host "`n[6/8] Ejecutando Managed Folder Assistant..." -ForegroundColor Yellow
+    Write-Host ""
+    Write-Host "Ejecutando Managed Folder Assistant..." -ForegroundColor Yellow
 
     Start-ManagedFolderAssistant `
         -Identity $Mailbox `
         -ErrorAction Stop
 
+    Write-Host ""
     Write-Host "Procesamiento iniciado correctamente." -ForegroundColor Green
 
-    #---------------------------------------------------------
-    # Esperar procesamiento
-    #---------------------------------------------------------
-    Write-Host "`nEsperando $WaitSeconds segundos para verificar resultados..." -ForegroundColor Yellow
-
-    Start-Sleep -Seconds $WaitSeconds
-
-    #---------------------------------------------------------
-    # Verificación de movimiento al Archive
-    #---------------------------------------------------------
-    Write-Host "`n[7/8] Verificando crecimiento del Archive..." -ForegroundColor Yellow
-
-    $ArchiveStatsAfter = Get-MailboxStatistics $Mailbox -Archive -ErrorAction Stop
+    # ============================================
+    # MONITOREO
+    # ============================================
 
     Write-Host ""
-    Write-Host "Estado Archive después del procesamiento:" -ForegroundColor Cyan
+    Write-Host "==========================================" -ForegroundColor Cyan
+    Write-Host " MONITOREO DEL ARCHIVADO" -ForegroundColor Cyan
+    Write-Host "==========================================" -ForegroundColor Cyan
 
-    $ArchiveStatsAfter |
-        Select-Object TotalItemSize, ItemCount |
-        Format-Table -AutoSize
-
-    $InitialItems = [int]$ArchiveStatsBefore.ItemCount
-    $FinalItems   = [int]$ArchiveStatsAfter.ItemCount
-
-    Write-Host ""
-
-    if ($FinalItems -gt $InitialItems)
-    {
-        Write-Host "✓ Se detectó movimiento de elementos al Archive." -ForegroundColor Green
-        Write-Host "Items iniciales : $InitialItems"
-        Write-Host "Items finales   : $FinalItems"
-        Write-Host "Diferencia      : $($FinalItems - $InitialItems)"
-    }
-    else
-    {
-        Write-Warning "No se detectó incremento inmediato en el Archive."
+    for ($i = 1; $i -le $Cycles; $i++) {
 
         Write-Host ""
-        Write-Host "NOTA:" -ForegroundColor Yellow
-        Write-Host "Exchange Online puede tardar varios minutos u horas" -ForegroundColor Yellow
-        Write-Host "en completar el movimiento de elementos según la" -ForegroundColor Yellow
-        Write-Host "carga del servicio y volumen del buzón." -ForegroundColor Yellow
+        Write-Host "Ciclo $i de $Cycles" -ForegroundColor Yellow
+        Write-Host "Esperando $WaitSeconds segundos..." -ForegroundColor DarkYellow
+
+        Start-Sleep -Seconds $WaitSeconds
+
+        try {
+
+            $MailboxCurrent = Get-MailboxStatistics $Mailbox
+            $ArchiveCurrent = Get-MailboxStatistics $Mailbox -Archive
+
+            $MailboxCurrentItems = [int]$MailboxCurrent.ItemCount
+            $ArchiveCurrentItems = [int]$ArchiveCurrent.ItemCount
+
+            $MailboxCurrentMB =
+                Convert-ExchangeSizeToMB $MailboxCurrent.TotalItemSize.ToString()
+
+            $ArchiveCurrentMB =
+                Convert-ExchangeSizeToMB $ArchiveCurrent.TotalItemSize.ToString()
+
+            $ArchivedItems =
+                $ArchiveCurrentItems - $ArchiveInitialItems
+
+            $MailboxFreedMB =
+                $MailboxInitialMB - $MailboxCurrentMB
+
+            $ArchiveGrowthMB =
+                $ArchiveCurrentMB - $ArchiveInitialMB
+
+            Write-Host ""
+            Write-Host "RESULTADOS PARCIALES" -ForegroundColor Green
+            Write-Host "--------------------------------"
+
+            Write-Host ("Items buzón principal : {0}" -f $MailboxCurrentItems)
+            Write-Host ("Items archive         : {0}" -f $ArchiveCurrentItems)
+
+            Write-Host ""
+
+            Write-Host ("Tamaño buzón principal: {0:N2} MB" -f $MailboxCurrentMB)
+            Write-Host ("Tamaño archive        : {0:N2} MB" -f $ArchiveCurrentMB)
+
+            Write-Host ""
+
+            Write-Host (
+                "Elementos archivados acumulados: {0}" -f $ArchivedItems
+            ) -ForegroundColor Cyan
+
+            if ($MailboxFreedMB -gt 0) {
+                Write-Host (
+                    "Espacio liberado del buzón: {0:N2} MB" -f $MailboxFreedMB
+                ) -ForegroundColor Green
+            }
+            else {
+                Write-Host (
+                    "Espacio liberado del buzón: 0 MB"
+                ) -ForegroundColor Yellow
+            }
+
+            if ($ArchiveGrowthMB -gt 0) {
+                Write-Host (
+                    "Crecimiento del Archive: {0:N2} MB" -f $ArchiveGrowthMB
+                ) -ForegroundColor Green
+            }
+            else {
+                Write-Host (
+                    "Crecimiento del Archive: 0 MB"
+                ) -ForegroundColor Yellow
+            }
+        }
+        catch {
+
+            Write-Warning "No fue posible obtener estadísticas durante este ciclo."
+        }
     }
 
-    Write-Host "`n[8/8] Proceso completado." -ForegroundColor Green
+    # ============================================
+    # RESUMEN FINAL
+    # ============================================
 
+    $MailboxFinal = Get-MailboxStatistics $Mailbox
+    $ArchiveFinal = Get-MailboxStatistics $Mailbox -Archive
+
+    $MailboxFinalMB =
+        Convert-ExchangeSizeToMB $MailboxFinal.TotalItemSize.ToString()
+
+    $ArchiveFinalMB =
+        Convert-ExchangeSizeToMB $ArchiveFinal.TotalItemSize.ToString()
+
+    $MailboxFreedTotal =
+        $MailboxInitialMB - $MailboxFinalMB
+
+    $ArchiveGrowthTotal =
+        $ArchiveFinalMB - $ArchiveInitialMB
+
+    $ArchivedItemsTotal =
+        ([int]$ArchiveFinal.ItemCount) - $ArchiveInitialItems
+
+    Write-Host ""
+    Write-Host "==========================================" -ForegroundColor Cyan
+    Write-Host " RESUMEN FINAL" -ForegroundColor Cyan
+    Write-Host "==========================================" -ForegroundColor Cyan
+
+    Write-Host (
+        "Elementos archivados : {0}" -f $ArchivedItemsTotal
+    ) -ForegroundColor Green
+
+    Write-Host (
+        "Espacio liberado     : {0:N2} MB" -f $MailboxFreedTotal
+    ) -ForegroundColor Green
+
+    Write-Host (
+        "Crecimiento Archive  : {0:N2} MB" -f $ArchiveGrowthTotal
+    ) -ForegroundColor Green
 }
 catch {
 
-    Write-Error ""
-    Write-Error "ERROR EN EL PROCESO"
     Write-Error $_.Exception.Message
 }
 finally {
 
-    Write-Host "`nDesconectando sesión..." -ForegroundColor Yellow
-
     Disconnect-ExchangeOnline `
         -Confirm:$false `
         -ErrorAction SilentlyContinue
-
-    Write-Host "Sesión finalizada." -ForegroundColor Cyan
 }
