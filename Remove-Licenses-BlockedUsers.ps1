@@ -1,69 +1,103 @@
 <#
 .SYNOPSIS
-Remueve todas las licencias de usuarios bloqueados en Microsoft 365 a partir de un archivo CSV.
+Remueve todas las licencias de usuarios bloqueados en Microsoft 365.
 
 .DESCRIPTION
 Lee un archivo CSV con una lista de usuarios y realiza las siguientes acciones:
 
 1. Busca el usuario en Microsoft 365.
 2. Consulta el estado de inicio de sesión (AccountEnabled).
-3. Si está activo (Allowed), no realiza ninguna acción.
-4. Si está bloqueado (Blocked), consulta las licencias asignadas.
-5. Si tiene licencias, las elimina todas.
-6. Muestra información detallada de cada paso.
-7. Soporta modo simulación mediante -WhatIf.
+3. Si está activo, no realiza ninguna acción.
+4. Si está bloqueado, consulta las licencias asignadas.
+5. En modo Productivo elimina las licencias.
+6. En modo Simulación NO realiza cambios.
+7. Muestra información detallada de todo el proceso.
 
 .REQUIREMENTS
-- Microsoft Graph PowerShell SDK
-- Permisos:
-    User.Read.All
-    Directory.Read.All
-    User.ReadWrite.All
+Install-Module Microsoft.Graph -Scope CurrentUser
 
-.EXAMPLE
-Simulación:
+.PERMISSIONS
+User.Read.All
+Directory.Read.All
+User.ReadWrite.All
 
-.\Remove-Licenses-BlockedUsers.ps1 -CsvPath "C:\Users\wilson.rojas\Scripts\UsuariosDesvinculacion.csv"
-    -WhatIf
 
-.EXAMPLE
-Ejecución real:
+.Ejemplo de uso:
 
-.\Remove-Licenses-BlockedUsers.ps1 -CsvPath "C:\Users\wilson.rojas\Scripts\UsuariosDesvinculacion.csv"
+Modo Simulación (cualquiera de las dos formas):
+.\Remove-Licenses-BlockedUsers.ps1
+.\Remove-Licenses-BlockedUsers.ps1 -Modo Simulacion
 
-.NOTES
-UsuariosDesvinculacion.csv debe concervar el mismo formato y mismo nombre.
-Autor: Microsoft 365 / PowerShell Automation
+Modo Productivo:
+.\Remove-Licenses-BlockedUsers.ps1 -Modo Productivo
+
 #>
 
-[CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'High')]
 param(
-    [Parameter(Mandatory = $true)]
-    [string]$CsvPath
+    [ValidateSet("Simulacion","Productivo")]
+    [string]$Modo = "Simulacion",
+
+    [string]$CsvPath = "C:\Users\wilson.rojas\Scripts\UsuariosDesvinculacion.csv"
 )
 
+$EsSimulacion = $Modo -eq "Simulacion"
+
 #----------------------------------------------------------------------------------
-# INICIO
+# AGREGAR RUTA DE MÓDULOS DEL USUARIO
 #----------------------------------------------------------------------------------
+
+$UserModulePath = Join-Path $HOME "Documents\PowerShell\Modules"
+
+if (($env:PSModulePath -split ';') -notcontains $UserModulePath)
+{
+    $env:PSModulePath = "$UserModulePath;$env:PSModulePath"
+}
+
+#----------------------------------------------------------------------------------
+# CARGAR MICROSOFT GRAPH
+#----------------------------------------------------------------------------------
+
+try
+{
+    Import-Module Microsoft.Graph.Authentication -ErrorAction Stop
+}
+catch
+{
+    Write-Host ""
+    Write-Host "ERROR: No fue posible cargar Microsoft Graph." -ForegroundColor Red
+    Write-Host "Ejecute:" -ForegroundColor Yellow
+    Write-Host "Install-Module Microsoft.Graph -Scope CurrentUser -Force" -ForegroundColor Yellow
+    exit
+}
+
+#----------------------------------------------------------------------------------
+# ENCABEZADO
+#----------------------------------------------------------------------------------
+
+Clear-Host
 
 Write-Host ""
 Write-Host "=====================================================" -ForegroundColor Cyan
 Write-Host " PROCESO DE VALIDACIÓN Y REMOCIÓN DE LICENCIAS M365 " -ForegroundColor Cyan
 Write-Host "=====================================================" -ForegroundColor Cyan
+Write-Host ""
 
-if ($WhatIfPreference)
+Write-Host "Archivo CSV: $CsvPath" -ForegroundColor Gray
+
+if ($EsSimulacion)
 {
     Write-Host ""
-    Write-Host "MODO SIMULACIÓN ACTIVADO (-WhatIf)" -ForegroundColor Yellow
-    Write-Host "NO se realizarán cambios reales en Microsoft 365." -ForegroundColor Yellow
-    Write-Host ""
+    Write-Host "MODO SIMULACIÓN" -ForegroundColor Yellow
+    Write-Host "NO se realizarán cambios en Microsoft 365." -ForegroundColor Yellow
 }
 else
 {
     Write-Host ""
-    Write-Host "MODO EJECUCIÓN REAL" -ForegroundColor Green
-    Write-Host ""
+    Write-Host "MODO PRODUCTIVO" -ForegroundColor Red
+    Write-Host "SE REALIZARÁN CAMBIOS REALES." -ForegroundColor Red
 }
+
+Write-Host ""
 
 #----------------------------------------------------------------------------------
 # VALIDAR CSV
@@ -73,29 +107,29 @@ try
 {
     if (-not (Test-Path $CsvPath))
     {
-        throw "El archivo CSV no existe: $CsvPath"
+        throw "No existe el archivo CSV: $CsvPath"
     }
 
     $Users = Import-Csv $CsvPath
 
     if ($Users.Count -eq 0)
     {
-        throw "El archivo CSV no contiene registros."
+        throw "El archivo CSV está vacío."
     }
 
-    Write-Host "Archivo CSV cargado correctamente." -ForegroundColor Green
-    Write-Host "Cantidad de usuarios encontrados: $($Users.Count)" -ForegroundColor Green
+    Write-Host "CSV cargado correctamente." -ForegroundColor Green
+    Write-Host "Usuarios encontrados: $($Users.Count)" -ForegroundColor Green
 }
 catch
 {
     Write-Host ""
-    Write-Host "ERROR al cargar el archivo CSV." -ForegroundColor Red
+    Write-Host "ERROR al leer el CSV." -ForegroundColor Red
     Write-Host $_.Exception.Message -ForegroundColor Red
     exit
 }
 
 #----------------------------------------------------------------------------------
-# CONEXIÓN A MICROSOFT GRAPH
+# CONEXIÓN A GRAPH
 #----------------------------------------------------------------------------------
 
 try
@@ -105,7 +139,8 @@ try
 
     Connect-MgGraph `
         -Scopes "User.Read.All","Directory.Read.All","User.ReadWrite.All" `
-        -NoWelcome
+        -NoWelcome `
+        -ErrorAction Stop
 
     Write-Host "Conexión exitosa." -ForegroundColor Green
 }
@@ -118,7 +153,7 @@ catch
 }
 
 #----------------------------------------------------------------------------------
-# VARIABLES DE RESUMEN
+# CONTADORES
 #----------------------------------------------------------------------------------
 
 $TotalProcesados = 0
@@ -137,20 +172,12 @@ foreach ($Item in $Users)
 
     try
     {
-        #----------------------------------------------------------------------
-        # AJUSTAR EL NOMBRE DE LA COLUMNA SEGÚN EL CSV
-        #----------------------------------------------------------------------
-
         $UPN = $Item.UserPrincipalName
 
         Write-Host ""
         Write-Host "=====================================================" -ForegroundColor DarkGray
-        Write-Host "Procesando usuario: $UPN" -ForegroundColor Yellow
+        Write-Host "Procesando: $UPN" -ForegroundColor Yellow
         Write-Host "=====================================================" -ForegroundColor DarkGray
-
-        #----------------------------------------------------------------------
-        # CONSULTAR USUARIO
-        #----------------------------------------------------------------------
 
         $User = Get-MgUser `
             -UserId $UPN `
@@ -162,69 +189,56 @@ foreach ($Item in $Users)
             continue
         }
 
-        Write-Host "Nombre: $($User.DisplayName)"
-        Write-Host "UPN: $($User.UserPrincipalName)"
+        Write-Host "Nombre : $($User.DisplayName)"
+        Write-Host "UPN    : $($User.UserPrincipalName)"
 
-        #----------------------------------------------------------------------
-        # ESTADO DE INICIO DE SESIÓN
-        #----------------------------------------------------------------------
-
-        if ($User.AccountEnabled -eq $true)
+        if ($User.AccountEnabled)
         {
             $TotalActivos++
 
-            Write-Host "Estado de inicio de sesión: ACTIVO / ALLOWED" -ForegroundColor Green
-            Write-Host "Resultado: No se requiere acción." -ForegroundColor Green
+            Write-Host "Estado : ACTIVO" -ForegroundColor Green
+            Write-Host "Acción : Ninguna" -ForegroundColor Green
 
             continue
         }
 
         $TotalBloqueados++
 
-        Write-Host "Estado de inicio de sesión: BLOQUEADO / BLOCKED" -ForegroundColor Red
-
-        #----------------------------------------------------------------------
-        # CONSULTAR LICENCIAS
-        #----------------------------------------------------------------------
+        Write-Host "Estado : BLOQUEADO" -ForegroundColor Red
 
         $Licenses = Get-MgUserLicenseDetail -UserId $User.Id
 
-        $LicenseCount = $Licenses.Count
-
-        Write-Host "Cantidad de licencias asignadas: $LicenseCount"
-
-        if ($LicenseCount -eq 0)
+        if (-not $Licenses)
         {
-            Write-Host "No tiene licencias asignadas." -ForegroundColor Yellow
+            Write-Host "No posee licencias." -ForegroundColor Yellow
             continue
         }
 
-        Write-Host ""
-        Write-Host "Licencias detectadas:" -ForegroundColor Cyan
-
         $SkuIds = @()
+
+        Write-Host ""
+        Write-Host "Licencias encontradas:" -ForegroundColor Cyan
 
         foreach ($License in $Licenses)
         {
-            Write-Host "  - $($License.SkuPartNumber)"
-
+            Write-Host " - $($License.SkuPartNumber)"
             $SkuIds += $License.SkuId
         }
 
-        Write-Host ""
+        if ($EsSimulacion)
+        {
+            Write-Host ""
+            Write-Host "[SIMULACIÓN] Se removerían $($SkuIds.Count) licencias." -ForegroundColor Yellow
 
-        #----------------------------------------------------------------------
-        # REMOVER LICENCIAS (CON SOPORTE WHATIF)
-        #----------------------------------------------------------------------
-
-        if ($PSCmdlet.ShouldProcess(
-                $User.UserPrincipalName,
-                "Remover $($SkuIds.Count) licencias"))
+            $TotalLicenciasRemovidas += $SkuIds.Count
+        }
+        else
         {
             Set-MgUserLicense `
                 -UserId $User.Id `
                 -AddLicenses @() `
-                -RemoveLicenses $SkuIds
+                -RemoveLicenses $SkuIds `
+                -ErrorAction Stop
 
             $TotalLicenciasRemovidas += $SkuIds.Count
 
@@ -242,19 +256,30 @@ foreach ($Item in $Users)
 }
 
 #----------------------------------------------------------------------------------
-# RESUMEN FINAL
+# RESUMEN
 #----------------------------------------------------------------------------------
 
 Write-Host ""
 Write-Host "=====================================================" -ForegroundColor Cyan
-Write-Host "RESUMEN DEL PROCESO" -ForegroundColor Cyan
+Write-Host "RESUMEN FINAL"
 Write-Host "=====================================================" -ForegroundColor Cyan
 
-Write-Host "Usuarios procesados      : $TotalProcesados"
-Write-Host "Usuarios activos         : $TotalActivos"
-Write-Host "Usuarios bloqueados      : $TotalBloqueados"
-Write-Host "Licencias removidas      : $TotalLicenciasRemovidas"
-Write-Host "Errores                  : $TotalErrores"
+Write-Host "Usuarios procesados     : $TotalProcesados"
+Write-Host "Usuarios activos        : $TotalActivos"
+Write-Host "Usuarios bloqueados     : $TotalBloqueados"
+Write-Host "Licencias afectadas     : $TotalLicenciasRemovidas"
+Write-Host "Errores                 : $TotalErrores"
+
+if ($EsSimulacion)
+{
+    Write-Host ""
+    Write-Host "SIMULACIÓN FINALIZADA. NO se realizaron cambios." -ForegroundColor Yellow
+}
+else
+{
+    Write-Host ""
+    Write-Host "PROCESO PRODUCTIVO FINALIZADO." -ForegroundColor Green
+}
 
 #----------------------------------------------------------------------------------
 # DESCONECTAR
@@ -268,6 +293,4 @@ catch
 {
 }
 
-Write-Host ""
-Write-Host "Proceso finalizado." -ForegroundColor Green
 Write-Host ""
